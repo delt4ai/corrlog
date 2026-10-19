@@ -31,7 +31,7 @@ While building an independent verifier we found that self-authenticating receipt
 key substitution — an attacker signs a record with their own key and embeds that key, and a
 naive verifier accepts it. The spec now separates *signature validity* from *signer trust*
 via key pinning. Documented in `SECURITY.md`:
-https://github.com/SaInT8888888888/corrlog/blob/master/SECURITY.md
+https://github.com/delt4ai/corrlog/blob/master/SECURITY.md
 
 Would a hook like this be something you'd consider?
 

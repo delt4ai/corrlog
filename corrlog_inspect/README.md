@@ -1,7 +1,7 @@
 # corrlog-inspect
 
 An [Inspect](https://inspect.aisi.org.uk/) extension that emits a signed
-[corrlog](https://github.com/SaInT8888888888/corrlog) ACR correction receipt
+[corrlog](https://github.com/delt4ai/corrlog) ACR correction receipt
 whenever an eval sample scores `INCORRECT`.
 
 It ships as a `Hooks` subclass in its own package, so it is an extension, not a

@@ -16,7 +16,9 @@ import urllib.request
 import urllib.parse
 from datetime import datetime, timezone
 
-REPO = "SaInT8888888888/corrlog"
+REPO = "delt4ai/corrlog"
+# The repository moved from SaInT8888888888/corrlog on 20 October 2026; mentions of either path count.
+REPO_PATHS = ("delt4ai/corrlog", "SaInT8888888888/corrlog")
 SNAPSHOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         ".adoption.json")
 
@@ -30,15 +32,18 @@ def _get(url: str) -> dict:
 def _search_mentions() -> int:
     """Count of public issue/PR results referencing our repo explicitly.
 
-    Searches for the full 'SaInT8888888888/corrlog' path so generic substrings
+    Searches for the full repository path (current and former) so generic substrings
     (e.g. 'Corrfunc') don't count as adoption.
     """
-    q = urllib.parse.quote("SaInT8888888888/corrlog")
-    try:
-        d = _get(f"https://api.github.com/search/issues?q={q}&per_page=1")
-        return d.get("total_count", 0)
-    except Exception:
-        return -1  # rate-limited or transient; don't crash the run
+    total = 0
+    for path in REPO_PATHS:
+        q = urllib.parse.quote(f'"{path}"')
+        try:
+            d = _get(f"https://api.github.com/search/issues?q={q}&per_page=1")
+            total += d.get("total_count", 0)
+        except Exception:
+            return -1  # rate-limited or transient; don't crash the run
+    return total
 
 
 def main() -> None:

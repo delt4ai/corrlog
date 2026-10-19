@@ -16,6 +16,12 @@ dependencies = ["inspect-ai>=0.3"]
 # Core >=0.2.2 includes canonicalization and schema remediation. Previously: corrlog-core 0.1.x bundled this module inside the core
 # distribution; 0.2.0+ is the clean split where corrlog-inspect is the sole
 # owner of the corrlog_inspect package.
+[project.urls]
+Homepage = "https://github.com/delt4ai/corrlog"
+Repository = "https://github.com/delt4ai/corrlog"
+Issues = "https://github.com/delt4ai/corrlog/issues"
+Security = "https://github.com/delt4ai/corrlog/blob/master/SECURITY.md"
+
 [project.optional-dependencies]
 core = ["corrlog-core>=0.2.2"]
 

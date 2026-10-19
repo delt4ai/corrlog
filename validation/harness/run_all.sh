@@ -8,7 +8,7 @@
 #   4. runs every suite and writes the evidence JSON files
 #
 # Usage:
-#   CORRLOG_REPO=https://github.com/SaInT8888888888/corrlog.git \
+#   CORRLOG_REPO=https://github.com/delt4ai/corrlog.git \
 #   VALIDATION_DIR=/path/to/this/directory \
 #   WORK=/tmp/corrlog-cleanroom \
 #   bash run_all.sh
@@ -17,7 +17,7 @@
 
 set -euo pipefail
 
-REPO="${CORRLOG_REPO:-https://github.com/SaInT8888888888/corrlog.git}"
+REPO="${CORRLOG_REPO:-https://github.com/delt4ai/corrlog.git}"
 VALIDATION_DIR="${VALIDATION_DIR:-/home/shane/corrlog-validation}"
 WORK="${WORK:-/tmp/corrlog-cleanroom}"
 HEAD_COMMIT="${CORRLOG_COMMIT:-b85910d}"
