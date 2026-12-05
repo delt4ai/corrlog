@@ -22,8 +22,13 @@ from typing import Any, Protocol
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 
-__version__ = "0.2.2"
+__version__ = "0.2.3"
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from .hybrid import (HybridPrivateKey, HybridPublicKey, SUITE as HYBRID_SUITE,
+                     PUBLIC_PREFIX, SECRET_PREFIX, PUBLIC_BYTES, SIGNATURE_BYTES)
+
+SigningKey = ed25519.Ed25519PrivateKey | HybridPrivateKey
+VerificationKey = ed25519.Ed25519PublicKey | HybridPublicKey
 
 CANONICALIZATION = "RFC8785"
 VALID_TRIGGERS = ("supersede", "check_failed", "human_flagged", "self_correction")
@@ -234,21 +239,44 @@ def canonical_json(obj: dict[str, Any]) -> bytes:
 # ---------------------------------------------------------------------------
 # Key helpers
 # ---------------------------------------------------------------------------
-def generate_keypair() -> tuple[ed25519.Ed25519PrivateKey, ed25519.Ed25519PublicKey]:
-    """Return (private_key, public_key) as cryptography Ed25519 objects."""
+def generate_keypair(*, algorithm="Ed25519"):
+    """Generate a legacy key or an explicitly selected two-signature v2 key."""
+    if algorithm == HYBRID_SUITE:
+        private = HybridPrivateKey.generate()
+        return private, private.public_key()
+    if algorithm != "Ed25519":
+        raise ValueError("unsupported signing suite")
     priv = ed25519.Ed25519PrivateKey.generate()
     return priv, priv.public_key()
 
 
-def public_key_b64url(pub: ed25519.Ed25519PublicKey) -> str:
+def public_key_b64url(pub: VerificationKey) -> str:
     """Base64url (no padding) encoding of the raw Ed25519 public key bytes."""
     raw = pub.public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
     )
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    prefix = PUBLIC_PREFIX if isinstance(pub, HybridPublicKey) else ""
+    return prefix + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def load_private_key(seed: str) -> ed25519.Ed25519PrivateKey:
+def private_key_seed(key):
+    """Secret export for owner-only storage, never for logs or public registries."""
+    if isinstance(key, HybridPrivateKey):
+        return SECRET_PREFIX + _b64url(key.private_bytes_raw())
+    if isinstance(key, ed25519.Ed25519PrivateKey):
+        return _b64url(key.private_bytes_raw())
+    raise TypeError("unsupported signing key")
+
+
+def is_signing_key(key):
+    return isinstance(key, (ed25519.Ed25519PrivateKey, HybridPrivateKey))
+
+
+def is_verification_key(key):
+    return isinstance(key, (ed25519.Ed25519PublicKey, HybridPublicKey))
+
+
+def load_private_key(seed: str) -> SigningKey:
     """Load an Ed25519 private key from a 32-byte seed string.
 
     Accepts the seed as base64url (no padding) or hex. This is the loading
@@ -256,7 +284,11 @@ def load_private_key(seed: str) -> ed25519.Ed25519PrivateKey:
     secret (from an env var) into a signing key without inventing their own
     serialization.
     """
+    if not isinstance(seed, str):
+        raise ValueError("expected a serialized signing key")
     s = seed.strip()
+    if s.startswith(SECRET_PREFIX):
+        return HybridPrivateKey.from_seed_bytes(_decode_exact(s[len(SECRET_PREFIX):], 64))
     if s.startswith(("sk_", "priv_", "ed25519:")):
         # allow a small prefix for readability; strip it. (The previous version
         # stripped only 2 characters for "sk_", which corrupted the seed and made
@@ -305,7 +337,7 @@ def record(
     action_target: str | None = None,
     action_args: Any = None,
     action_result: Any = None,
-    private_key: ed25519.Ed25519PrivateKey,
+    private_key: SigningKey,
     kid: str | None = None,
     metadata: dict[str, Any] | None = None,
     correction_id: str | None = None,
@@ -367,7 +399,7 @@ def retract(
     reason: str,
     trigger: str,
     agent_id: str,
-    private_key: ed25519.Ed25519PrivateKey,
+    private_key: SigningKey,
     principal_id: str = "unknown",
     principal_type: str = "organization",
     fix_type: str = "replace",
@@ -446,7 +478,7 @@ def retract(
 def unknown(
     *,
     agent_id: str,
-    private_key: ed25519.Ed25519PrivateKey,
+    private_key: SigningKey,
     subject: str,
     note: str | None = None,
     agent_name: str | None = None,
@@ -497,15 +529,17 @@ def unknown(
     return body
 
 
-def _sign(body: dict[str, Any], private_key: ed25519.Ed25519PrivateKey, kid: str) -> None:
+def _sign(body: dict[str, Any], private_key: SigningKey, kid: str) -> None:
     _check_application_numbers(body)
     body["signature"] = {
-        "alg": "Ed25519",
+        "alg": HYBRID_SUITE if isinstance(private_key, HybridPrivateKey) else "Ed25519",
         "kid": kid,
         "publicKey": public_key_b64url(private_key.public_key()),
         "canonicalization": CANONICALIZATION,
         "sig": "",
     }
+    if isinstance(private_key, HybridPrivateKey):
+        body["signature"]["version"] = 2
     # Canonicalize with sig removed (empty), then sign.
     sig_bytes = private_key.sign(canonical_json(body))
     body["signature"]["sig"] = _b64url(sig_bytes)
@@ -514,8 +548,8 @@ def _sign(body: dict[str, Any], private_key: ed25519.Ed25519PrivateKey, kid: str
 # ---------------------------------------------------------------------------
 # Verification
 # ---------------------------------------------------------------------------
-def verify(record: dict[str, Any], public_key: ed25519.Ed25519PublicKey | None = None) -> bool:
-    """Verify an ACR record's Ed25519 signature.
+def verify(record: dict[str, Any], public_key: VerificationKey | None = None) -> bool:
+    """Verify the declared v1 or two-signature v2 suite.
 
     If `public_key` is None, the key embedded in `record["signature"]["publicKey"]`
     is used for signature consistency ONLY, not signer trust. Prefer verify_trusted
@@ -532,7 +566,10 @@ def verify(record: dict[str, Any], public_key: ed25519.Ed25519PublicKey | None =
         if public_key is not None and public_key_b64url(public_key) != public_key_b64url(embedded):
             return False
         key = public_key if public_key is not None else embedded
-        sig_bytes = _decode_exact(sig_meta["sig"], 64)
+        hybrid = isinstance(key, HybridPublicKey)
+        if (sig_meta["alg"] == HYBRID_SUITE) != hybrid:
+            return False
+        sig_bytes = _decode_exact(sig_meta["sig"], SIGNATURE_BYTES if hybrid else 64)
         payload = {**record, "signature": {**sig_meta, "sig": ""}}
         key.verify(sig_bytes, canonical_json(payload))
         return True
@@ -549,28 +586,33 @@ def _decode_exact(value: str, size: int) -> bytes:
     return raw
 
 
-def load_public_key(value: str) -> ed25519.Ed25519PublicKey:
+def load_public_key(value: str) -> VerificationKey:
     """Decode an independently provisioned, unpadded base64url public key.
 
     Decoding is not trust establishment. Obtain this value through an authenticated
     channel and bind it to the expected signer before inspecting received records.
     """
+    if isinstance(value, str) and value.startswith(PUBLIC_PREFIX):
+        return HybridPublicKey.from_public_bytes(_decode_exact(value[len(PUBLIC_PREFIX):], PUBLIC_BYTES))
     return ed25519.Ed25519PublicKey.from_public_bytes(_decode_exact(value, 32))
 
 
-def verify_trusted(record: Any, public_key: ed25519.Ed25519PublicKey) -> bool:
-    """Fail closed without an explicitly supplied trusted Ed25519 public key."""
-    return isinstance(public_key, ed25519.Ed25519PublicKey) and verify(record, public_key)
+def verify_trusted(record: Any, public_key: VerificationKey) -> bool:
+    """Fail closed without an explicitly supplied trusted, suite-specific public key."""
+    return is_verification_key(public_key) and verify(record, public_key)
 
 
 _SCHEMA = json.loads(files("corrlog_core").joinpath("schema/acr-v1.json").read_text(encoding="utf-8"))
 _VALIDATOR = Draft202012Validator(_SCHEMA, format_checker=FormatChecker())
+_HYBRID_SCHEMA = json.loads(files("corrlog_core").joinpath("schema/acr-v2.json").read_text(encoding="utf-8"))
+_HYBRID_VALIDATOR = Draft202012Validator(_HYBRID_SCHEMA, format_checker=FormatChecker())
 
 
 def validate_record(record: Any) -> None:
     """Raise ValueError for invalid record structure, formats, or JSON values."""
     try:
-        _VALIDATOR.validate(record)
+        validator = _HYBRID_VALIDATOR if isinstance(record, dict) and isinstance(record.get("signature"), dict) and record["signature"].get("alg") == HYBRID_SUITE else _VALIDATOR
+        validator.validate(record)
         canonical_json(record)
     except Exception as exc:
         raise ValueError("invalid ACR record") from exc
@@ -588,7 +630,7 @@ def chain_checkpoint(records: list[dict[str, Any]]) -> dict[str, Any]:
             "head": _hash_object(canonical_json(records[-1]))["digest"]}
 
 
-def verify_chain(records: list[dict[str, Any]], public_key: ed25519.Ed25519PublicKey | None = None,
+def verify_chain(records: list[dict[str, Any]], public_key: VerificationKey | None = None,
                  *, checkpoint: dict[str, Any] | None = None) -> bool:
     """Check a rooted linear correction chain, including unique IDs and links.
 
@@ -614,7 +656,7 @@ def verify_chain(records: list[dict[str, Any]], public_key: ed25519.Ed25519Publi
                 if sup.get("digest") != _hash_object(canonical_json(records[i-1])):
                     return False
         if checkpoint is not None:
-            if not isinstance(public_key, ed25519.Ed25519PublicKey):
+            if not is_verification_key(public_key):
                 return False
             if not isinstance(checkpoint, dict) or type(checkpoint.get("length")) is not int:
                 return False

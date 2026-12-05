@@ -28,6 +28,8 @@ import sys
 import rfc8785
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+from cryptography.hazmat.primitives import serialization
 
 
 def _b64url_decode(s: str) -> bytes:
@@ -43,6 +45,33 @@ def canonical_bytes(obj) -> bytes:
     return rfc8785.dumps(obj)
 
 
+def verify_hybrid(record, pinned_pub):
+    """Independent v2 verification: never accept just one half of the suite."""
+    try:
+        meta = record["signature"]
+        if meta.get("version") != 2 or meta.get("canonicalization") != "RFC8785":
+            return False, "unsupported hybrid signature format"
+        value = meta["publicKey"]
+        if not value.startswith("ch2.") or record["agent"].get("publicKey") != value:
+            return False, "hybrid key mismatch"
+        raw = _b64url_decode(value[4:])
+        signature = _b64url_decode(meta["sig"])
+        if len(raw) != 1984 or len(signature) != 3373 or _b64url(raw) != value[4:] or _b64url(signature) != meta["sig"]:
+            return False, "invalid hybrid encoding"
+        if pinned_pub is not None:
+            trusted = (_b64url_decode(pinned_pub[4:]) if isinstance(pinned_pub, str) and pinned_pub.startswith("ch2.")
+                       else pinned_pub.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))
+            if trusted != raw:
+                return False, "untrusted hybrid signer"
+        body = {**record, "signature": {**meta, "sig": ""}}
+        message = b"corrlog/acr-hybrid/v2\0" + canonical_bytes(body)
+        ed25519.Ed25519PublicKey.from_public_bytes(raw[:32]).verify(signature[:64], message)
+        MLDSA65PublicKey.from_public_bytes(raw[32:]).verify(signature[64:], message)
+        return True, "both hybrid signatures verified"
+    except Exception:
+        return False, "invalid hybrid record or signatures"
+
+
 def verify_record(record, pinned_pub=None):
     """Return (ok, reason). Mirrors the ACR spec's verification procedure."""
     if not isinstance(record, dict):
@@ -50,6 +79,8 @@ def verify_record(record, pinned_pub=None):
     sig = record.get("signature")
     if not isinstance(sig, dict):
         return False, "missing signature object"
+    if sig.get("alg") == "Ed25519+ML-DSA-65":
+        return verify_hybrid(record, pinned_pub)
     if sig.get("alg") != "Ed25519":
         return False, f"unsupported alg {sig.get('alg')!r}"
     if sig.get("canonicalization") != "RFC8785":
@@ -115,6 +146,11 @@ def verify_chain(records, pinned_pub=None):
 def load_pub(path: str) -> ed25519.Ed25519PublicKey:
     content = json.load(open(path, encoding="utf-8"))
     b64 = content.get("publicKey") if isinstance(content, dict) else str(content).strip()
+    if isinstance(b64, str) and b64.startswith("ch2."):
+        raw = _b64url_decode(b64[4:])
+        if len(raw) != 1984 or _b64url(raw) != b64[4:]:
+            raise ValueError("invalid trusted hybrid key")
+        return b64
     return ed25519.Ed25519PublicKey.from_public_bytes(_b64url_decode(b64))
 
 

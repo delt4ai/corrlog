@@ -21,23 +21,37 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from corrlog_core import generate_keypair, record, retract, JsonlSink
+from corrlog_core import generate_keypair, record, retract, JsonlSink, load_private_key, private_key_seed, HYBRID_SUITE, HybridPrivateKey, is_signing_key
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 
 def _load_or_create_key(path: str):
+    requested = os.environ.get("CORRLOG_SIGNING_SUITE")
+    if requested == "hybrid":
+        requested = HYBRID_SUITE
+    if requested not in (None, "Ed25519", HYBRID_SUITE):
+        raise ValueError("unsupported signing suite")
     if path and os.path.exists(path):
         with open(path, "rb") as f:
-            return serialization.load_pem_private_key(f.read(), password=None)
-    priv = ed25519.Ed25519PrivateKey.generate()
+            raw = f.read()
+        key = load_private_key(raw.decode("ascii")) if raw.startswith(b"ch2s.") else serialization.load_pem_private_key(raw, password=None)
+        if not is_signing_key(key):
+            raise ValueError("unsupported signing key")
+        actual = HYBRID_SUITE if isinstance(key, HybridPrivateKey) else "Ed25519"
+        if requested is not None and requested != actual:
+            raise ValueError("the existing key does not match the requested suite; explicit rotation is required")
+        return key
+    algorithm = requested or "Ed25519"
+    priv, _ = generate_keypair(algorithm=algorithm)
     if path:
-        with open(path, "wb") as f:
-            f.write(priv.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.PKCS8,
-                serialization.NoEncryption(),
-            ))
+        if algorithm == HYBRID_SUITE:
+            raw = (private_key_seed(priv) + "\n").encode("ascii")
+        else:
+            raw = priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
     return priv
 
 

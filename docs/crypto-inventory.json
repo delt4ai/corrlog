@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "repository": "corrlog",
+  "reviewed_commit": "4ec7f603c4ec359a68613080ef04f36ab87d75af",
+  "review_date": "2026-12-04",
+  "post_quantum_complete": false,
+  "status": "Versioned hybrid receipt signatures implemented locally",
+  "surfaces": [
+    {
+      "path": "corrlog_core/__init__.py",
+      "algorithm": "Ed25519",
+      "purpose": "receipt-signatures"
+    },
+    {
+      "path": "verifier/standalone.py",
+      "algorithm": "Ed25519",
+      "purpose": "offline-verification"
+    }
+  ],
+  "implementation_update": {
+    "date": "2026-12-05",
+    "summary": "Adds opt-in v2 Ed25519 + ML-DSA-65 receipts requiring both signatures, explicit key bundles, schema, standalone verifier and independent harness. Keeps historic v1 verification. SDK version becomes 0.2.3; review and publish it before downstream consumers.",
+    "validation": "Full suite 266 passed before the final extra CLI persistence test; latest focused hybrid suite 10 passed. No production keys changed.",
+    "deployed": false
+  }
+}
