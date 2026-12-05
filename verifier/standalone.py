@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline ACR verifier: no corrlog imports; third-party RFC 8785 implementation.
 
-Install cryptography, rfc8785 and jsonschema. Keep acr-v1.json alongside this
+Install cryptography>=47, rfc8785 and jsonschema. Keep acr-v1.json and acr-v2.json alongside this
 file. CLI requires a separately trusted key; --signature-only explicitly opts
 into checking consistency without establishing signer trust.
 """
@@ -15,10 +15,12 @@ from pathlib import Path
 import rfc8785
 from jsonschema import Draft202012Validator, FormatChecker
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
 from cryptography.hazmat.primitives import serialization
 
 _SCHEMA = json.loads(Path(__file__).with_name('acr-v1.json').read_text(encoding='utf-8'))
 _VALIDATOR = Draft202012Validator(_SCHEMA, format_checker=FormatChecker())
+_HYBRID_VALIDATOR = Draft202012Validator(json.loads(Path(__file__).with_name("acr-v2.json").read_text(encoding="utf-8")), format_checker=FormatChecker())
 
 
 def _to_double_domain(value):
@@ -67,22 +69,47 @@ def _digest(record):
     return base64.urlsafe_b64encode(hashlib.sha256(canonical_bytes(record)).digest()).decode().rstrip('=')
 
 
+class _HybridPublicKey:
+    # Independent decoding and verification, with no corrlog imports.
+    def __init__(self, raw):
+        if len(raw) != 1984:
+            raise ValueError("invalid hybrid key length")
+        self.raw = raw
+        self.classical = ed25519.Ed25519PublicKey.from_public_bytes(raw[:32])
+        self.pq = MLDSA65PublicKey.from_public_bytes(raw[32:])
+
+    def public_bytes(self, encoding, format):
+        return self.raw
+
+    def verify(self, signature, payload):
+        if len(signature) != 3373:
+            raise ValueError("both signatures required")
+        message = b"corrlog/acr-hybrid/v2\0" + payload
+        self.classical.verify(signature[:64], message)
+        self.pq.verify(signature[64:], message)
+
+
+def _load_public(value):
+    if value.startswith("ch2."):
+        return _HybridPublicKey(_b64url_decode(value[4:], 1984))
+    return ed25519.Ed25519PublicKey.from_public_bytes(_b64url_decode(value, 32))
+
+
 def verify_record(record, pinned_pub=None):
     try:
-        _VALIDATOR.validate(record)
         signature = record['signature']
-        raw = _b64url_decode(signature['publicKey'], 32)
+        hybrid = signature.get('alg') == 'Ed25519+ML-DSA-65'
+        (_HYBRID_VALIDATOR if hybrid else _VALIDATOR).validate(record)
+        key = _load_public(signature['publicKey'])
+        raw = key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
         if record['agent'].get('publicKey', signature['publicKey']) != signature['publicKey']:
             return False, 'agent key mismatch'
         if pinned_pub is not None:
             if pinned_pub.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw) != raw:
                 return False, 'untrusted signer'
-            key = pinned_pub
-        else:
-            key = ed25519.Ed25519PublicKey.from_public_bytes(raw)
         payload = dict(record)
         payload['signature'] = dict(signature, sig='')
-        key.verify(_b64url_decode(signature['sig'], 64), canonical_bytes(payload))
+        key.verify(_b64url_decode(signature['sig'], 3373 if hybrid else 64), canonical_bytes(payload))
         return True, 'valid under pinned key' if pinned_pub is not None else 'signature consistency only; signer untrusted'
     except Exception:
         return False, 'invalid record, schema, key or signature'
@@ -135,7 +162,7 @@ def read_json(path):
 def load_pub_from_file(path):
     value = read_json(path)
     value = value['publicKey'] if isinstance(value, dict) else value
-    return ed25519.Ed25519PublicKey.from_public_bytes(_b64url_decode(value, 32))
+    return _load_public(value)
 
 
 def main(argv=None):
